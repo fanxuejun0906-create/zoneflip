@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         statusItem.menu = menu
 
+        showPanel()
         updateTitle()
 
         clockTimer = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -41,6 +42,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         followTimer?.invalidate()
     }
 
+    private var panel: NSWindow?
+    private var headline: NSTextField?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return true
+    }
+
+    @objc private func pick(_ sender: NSButton) {
+        let options = [ZoneController.cn] + ZoneController.usOptions
+        guard options.indices.contains(sender.tag) else { return }
+        switchZone(to: options[sender.tag])
+    }
+
+    @objc private func showMenu(_ sender: NSButton) {
+        let m = NSMenu()
+        m.autoenablesItems = false
+        menuNeedsUpdate(m)
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+
+    @objc private func showPanel() {
+        if panel == nil {
+            let w = NSWindow(contentRect: NSMakeRect(0,0,360,326), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+            w.title = "ZoneFlip · 时区切换"
+            w.isReleasedWhenClosed = false
+            let label = NSTextField(labelWithString: controller.menuBarTitle())
+            label.frame = NSMakeRect(10,274,340,32)
+            label.alignment = .center
+            label.font = .systemFont(ofSize: 19, weight: .medium)
+            w.contentView?.addSubview(label)
+            headline = label
+            for (i, option) in ([ZoneController.cn] + ZoneController.usOptions).enumerated() {
+                let b = NSButton(title: option.name, target: self, action: #selector(pick(_:)))
+                b.tag = i
+                b.frame = NSMakeRect(30, CGFloat(230 - i * 41),300,36)
+                w.contentView?.addSubview(b)
+            }
+            let more = NSButton(title: "全部菜单与设置", target: self, action: #selector(showMenu(_:)))
+            more.frame = NSMakeRect(30,14,300,36)
+            w.contentView?.addSubview(more)
+            w.center()
+            panel = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel?.deminiaturize(nil)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+
     // MARK: - Clock
 
     @objc private func tick() {
@@ -48,7 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateTitle() {
-        statusItem.button?.title = controller.menuBarTitle()
+        let title = controller.menuBarTitle()
+        statusItem.button?.title = title
+        headline?.stringValue = title
     }
 
     @objc private func zoneChanged() {
@@ -73,6 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let display = NSMenuItem(title: "显示操作窗口", action: #selector(showPanel), keyEquivalent: "")
+        display.target = self
+        menu.addItem(display)
         let now = Date()
         let current = controller.currentZoneID
         let helperReady = controller.helperReady
