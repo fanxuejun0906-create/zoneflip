@@ -28,12 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
 
         if controller.autoFollow {
-            if controller.helperReady {
-                startFollowTimer()
-                controller.followTick()
-            } else {
-                controller.autoFollow = false
-            }
+            startFollowTimer()
+            controller.followTick()
         }
     }
 
@@ -44,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var panel: NSWindow?
     private var headline: NSTextField?
+    private var followLabel: NSTextField?
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPanel()
@@ -65,15 +62,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showPanel() {
         if panel == nil {
-            let w = NSWindow(contentRect: NSMakeRect(0,0,360,326), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSMakeRect(0,0,360,360), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
             w.title = "ZoneFlip · 时区切换"
             w.isReleasedWhenClosed = false
             let label = NSTextField(labelWithString: controller.menuBarTitle())
-            label.frame = NSMakeRect(10,274,340,32)
+            label.frame = NSMakeRect(10,310,340,32)
             label.alignment = .center
             label.font = .systemFont(ofSize: 19, weight: .medium)
             w.contentView?.addSubview(label)
             headline = label
+            let state = NSTextField(labelWithString: "")
+            state.frame = NSMakeRect(4,276,352,24)
+            state.alignment = .center
+            state.textColor = .secondaryLabelColor
+            state.font = .systemFont(ofSize: 12)
+            w.contentView?.addSubview(state)
+            followLabel = state
             for (i, option) in ([ZoneController.cn] + ZoneController.usOptions).enumerated() {
                 let b = NSButton(title: option.name, target: self, action: #selector(pick(_:)))
                 b.tag = i
@@ -101,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let title = controller.menuBarTitle()
         statusItem.button?.title = title
         headline?.stringValue = title
+        followLabel?.stringValue = controller.autoFollow ? controller.followStatus : "自动跟随已关闭"
     }
 
     @objc private func zoneChanged() {
@@ -108,12 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func didWake() {
+        controller.cancelFollow()
         if controller.autoFollow { controller.followTick() }
     }
 
     private func startFollowTimer() {
         followTimer?.invalidate()
-        followTimer = Timer.scheduledTimer(timeInterval: 300, target: self, selector: #selector(followTick), userInfo: nil, repeats: true)
+        followTimer = Timer.scheduledTimer(timeInterval: 120, target: self, selector: #selector(followTick), userInfo: nil, repeats: true)
         RunLoop.main.add(followTimer!, forMode: .common)
     }
 
@@ -184,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let exit = controller.lastExitSummary ?? "尚未检测"
         addInfo(menu, "出口  \(exit)")
-        let check = NSMenuItem(title: "立即检测出口 IP", action: #selector(checkNow), keyEquivalent: "")
+        let check = NSMenuItem(title: controller.autoFollow ? "立即检测并同步" : "立即检测出口 IP", action: #selector(checkNow), keyEquivalent: "")
         check.target = self
         menu.addItem(check)
 
@@ -295,9 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkNow() {
-        if !controller.helperReady && controller.autoFollow {
-            controller.autoFollow = false
-            followTimer?.invalidate()
+        if controller.autoFollow {
+            controller.followTick()
+            return
         }
         controller.refreshExit { info in
             if info == nil {

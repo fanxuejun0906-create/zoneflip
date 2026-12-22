@@ -62,7 +62,7 @@ final class ZoneController {
     }
 
     var lastExitSummary: String? {
-        defaults.string(forKey: "lastExitSummary")
+        lastExit == nil ? nil : defaults.string(forKey: "lastExitSummary")
     }
 
     static func option(forUSIP zoneID: String) -> ZoneOption {
@@ -168,7 +168,10 @@ final class ZoneController {
 
     var autoFollow: Bool {
         get { defaults.bool(forKey: "autoFollow") }
-        set { defaults.set(newValue, forKey: "autoFollow") }
+        set {
+            defaults.set(newValue, forKey: "autoFollow")
+            if !newValue { cancelFollow() }
+        }
     }
 
     func refreshExit(completion: ((ExitInfo?) -> Void)? = nil) {
@@ -185,18 +188,109 @@ final class ZoneController {
         }
     }
 
+    private var syncing = false
+    private var generation = 0
+    private var candidate: String?
+    private var confirmed: String?
+    private var confirmation: DispatchWorkItem?
+    private(set) var followStatus = "等待检测"
+
+    private func report(_ message: String) {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        followStatus = clock.string(from: Date()) + "  " + message
+    }
+
+    func cancelFollow() {
+        generation += 1
+        confirmation?.cancel()
+        confirmation = nil
+        candidate = nil
+        confirmed = nil
+        syncing = false
+    }
+
     func followTick() {
-        guard autoFollow, helperReady else { return }
+        guard autoFollow, !syncing else { return }
+        confirmation?.cancel()
+        confirmation = nil
+        guard helperReady else {
+            candidate = nil
+            report("免密助手不可用，请检查设置")
+            return
+        }
+        syncing = true
+        let token = generation
+        report("正在检测出口…")
         refreshExit { [weak self] info in
-            guard let self, let info else { return }
-            var target: ZoneOption?
+            guard let self, self.autoFollow, self.generation == token else { return }
+            self.syncing = false
+            guard let info, info.ip != "?", !info.ip.isEmpty else {
+                self.candidate = nil
+                self.report("检测失败，保留当前时区")
+                return
+            }
+            let target: ZoneOption
             if info.country == "CN" {
                 target = Self.cn
-            } else if info.country == "US" {
-                target = Self.option(forUSIP: info.timezone)
+            } else if info.country == "US", let zone = Self.usOptions.first(where: { $0.id == info.timezone }) {
+                target = zone
+            } else {
+                self.candidate = nil
+                self.report("未支持该出口时区，保持不变")
+                return
             }
-            guard let target, target.id != self.currentZoneID else { return }
-            self.apply(target) { _, _ in }
+            if self.confirmed != target.id && self.candidate != target.id {
+                self.candidate = target.id
+                self.report("检测到" + target.short + "，8 秒后复核")
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.followTick()
+                }
+                self.confirmation = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
+                return
+            }
+            self.candidate = nil
+            self.confirmed = target.id
+            self.syncing = true
+            self.report("正在同步" + target.short)
+            self.syncVerified(target, token: token)
+        }
+    }
+
+    private func syncVerified(_ target: ZoneOption, token: Int) {
+        DispatchQueue.global(qos: .utility).async {
+            func run(_ arg: String) -> ShellResult {
+                Shell.run("/usr/bin/sudo", ["-n", Self.helperPath, arg])
+            }
+            func active() -> Bool {
+                DispatchQueue.main.sync { self.autoFollow && self.generation == token }
+            }
+            guard active() else { return }
+            let status = run("status")
+            let off = status.output.components(separatedBy: .newlines).contains("auto=0")
+            var ok = status.ok && (off || (active() && run("auto-off").ok))
+            if ok && self.currentZoneID != target.id && active() {
+                ok = run(target.helperArg).ok
+                // The installed v1 helper re-enables location tracking after cn.
+                if target.id == Self.cn.id && active() {
+                    ok = run("auto-off").ok && ok
+                }
+            }
+            let success = ok
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                guard self.generation == token, self.autoFollow else { return }
+                self.syncing = false
+                if !success {
+                    self.report("助手执行失败，请检查免密助手")
+                } else if self.currentZoneID != target.id {
+                    self.report("时区未生效，请检查系统自动定位")
+                } else {
+                    self.didApply(target)
+                    self.report("已同步 · " + target.name)
+                }
+            }
         }
     }
 
